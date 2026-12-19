@@ -1,0 +1,310 @@
+// ============================================================
+// IDEA PLOT — Prisma schema (PostgreSQL / Neon)
+// ------------------------------------------------------------
+// Relational model covering: users, profiles, courses, domains,
+// project ideas, project details, technology stacks, saved &
+// shortlisted projects, user preferences, saved AI
+// recommendations, sessions and generation logs.
+// ============================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ------------------------------------------------------------
+// Authentication ------------------------------------------------
+// ------------------------------------------------------------
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  name         String
+  role         String   @default("student") // student | admin
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  profile         Profile?
+  sessions        Session[]
+  domains         UserDomain[]
+  preferences     UserPreference[]
+  savedProjects   SavedProject[]
+  shortlist       Shortlist[]
+  createdIdeas    ProjectIdea[]      @relation("IdeaCreator")
+  recommendations Recommendation[]
+  generationLogs  GenerationLog[]
+
+  @@index([createdAt])
+}
+
+// Server-side session: only an HMAC of the cookie token is stored,
+// so a database leak alone can never be replayed as a login.
+model Session {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+}
+
+// ------------------------------------------------------------
+// Profile & academic catalog -----------------------------------
+// ------------------------------------------------------------
+
+model Profile {
+  userId    String   @id
+  college   String?
+  courseId  String?
+  year      String?
+  bio       String?
+  github    String?
+  linkedin  String?
+  updatedAt DateTime @updatedAt
+
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  course Course? @relation(fields: [courseId], references: [id], onDelete: SetNull)
+}
+
+model Course {
+  id          String  @id @default(cuid())
+  name        String  @unique
+  slug        String  @unique
+  description String?
+  icon        String?
+
+  profiles     Profile[]
+  domains      CourseDomain[]
+  ideas        ProjectIdea[]
+}
+
+model Domain {
+  id          String  @id @default(cuid())
+  name        String  @unique
+  slug        String  @unique
+  description String?
+  icon        String?
+  color       String?
+
+  users     UserDomain[]
+  ideas     ProjectIdea[]
+  courses   CourseDomain[]
+}
+
+// Student's chosen academic domains (many-to-many).
+model UserDomain {
+  userId    String
+  domainId  String
+  createdAt DateTime @default(now())
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
+
+  @@id([userId, domainId])
+  @@index([domainId])
+}
+
+// Which domains are most relevant for which course.
+model CourseDomain {
+  courseId String
+  domainId String
+
+  course Course @relation(fields: [courseId], references: [id], onDelete: Cascade)
+  domain Domain @relation(fields: [domainId], references: [id], onDelete: Cascade)
+
+  @@id([courseId, domainId])
+  @@index([domainId])
+}
+
+// Flexible per-user preferences (key/value rows).
+model UserPreference {
+  id     String @id @default(cuid())
+  userId String
+  key    String
+  value  String
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, key])
+  @@index([userId])
+}
+
+// ------------------------------------------------------------
+// Projects ------------------------------------------------------
+// ------------------------------------------------------------
+
+model ProjectIdea {
+  id             String    @id @default(cuid())
+  title          String
+  tagline        String?
+  description    String
+  difficulty     String // Easy | Medium | Hard
+  category       String? // e.g. AI/ML, Web, IoT, Security, Data, Embedded…
+  languages      String[] @default([]) // programming languages
+  courseLevel    String?
+  estimatedHours Int?
+  source         String    @default("seed") // seed | ai
+  createdById    String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  domain        Domain             @relation(fields: [domainId], references: [id], onDelete: Cascade)
+  domainId      String
+  course        Course?            @relation(fields: [courseId], references: [id], onDelete: SetNull)
+  courseId      String?
+  createdBy     User?              @relation("IdeaCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  detail             ProjectDetail?
+  technologies       ProjectTechnology[]
+  savedBy            SavedProject[]
+  shortlistedBy      Shortlist[]
+  recommendationItems RecommendationItem[]
+
+  @@unique([title, domainId, difficulty])
+  @@index([domainId, difficulty])
+  @@index([courseId, difficulty])
+  @@index([source])
+  @@index([createdAt])
+}
+
+// Full project brief (1:1 with an idea) — the complete set of
+// information every project carries (16+ fields).
+model ProjectDetail {
+  projectId             String   @id
+  problemStatement      String?
+  proposedSolution      String?
+  fullDescription       String? // detailed introduction / overview
+  objectives            String[] @default([])
+  keyFeatures           String[] @default([])
+  implementationApproach String?
+  expectedOutcome       String?
+  applications          String[] @default([])
+  futureEnhancements    String[] @default([])
+  skills                String[] @default([])
+  frameworks            String[] @default([])
+  tools                 String[] @default([])
+  milestones            Json?
+  careerRelevance       String?
+  tips                  String?
+  generatedAt           DateTime?
+  updatedAt             DateTime @updatedAt
+
+  project ProjectIdea @relation(fields: [projectId], references: [id], onDelete: Cascade)
+}
+
+model Technology {
+  id       String @id @default(cuid())
+  name     String @unique
+  category String?
+
+  projects ProjectTechnology[]
+}
+
+// Which technologies each project uses, and why.
+model ProjectTechnology {
+  projectId    String
+  technologyId String
+  purpose      String?
+
+  project    ProjectIdea @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  technology Technology  @relation(fields: [technologyId], references: [id], onDelete: Cascade)
+
+  @@id([projectId, technologyId])
+  @@index([technologyId])
+}
+
+// ------------------------------------------------------------
+// User collections ---------------------------------------------
+// ------------------------------------------------------------
+
+// Bookmarked projects ("Saved").
+model SavedProject {
+  userId    String
+  projectId String
+  createdAt DateTime @default(now())
+
+  user    User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project ProjectIdea @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@id([userId, projectId])
+  @@index([projectId])
+}
+
+// Final shortlist (used for comparisons).
+model Shortlist {
+  userId    String
+  projectId String
+  note      String?
+  createdAt DateTime @default(now())
+
+  user    User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project ProjectIdea @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@id([userId, projectId])
+  @@index([projectId])
+}
+
+// ------------------------------------------------------------
+// AI artefacts --------------------------------------------------
+// ------------------------------------------------------------
+
+// A saved AI recommendation set chosen by the user.
+model Recommendation {
+  id        String   @id @default(cuid())
+  userId    String
+  title     String
+  type      String   @default("idea-set") // idea-set | domain-report | custom
+  prompt    Json?
+  content   Json?
+  createdAt DateTime @default(now())
+
+  user  User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items RecommendationItem[]
+
+  @@index([userId, createdAt])
+}
+
+// Link table: which ideas a saved recommendation contained.
+model RecommendationItem {
+  recommendationId String
+  projectId        String
+
+  recommendation Recommendation @relation(fields: [recommendationId], references: [id], onDelete: Cascade)
+  project        ProjectIdea    @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@id([recommendationId, projectId])
+  @@index([projectId])
+}
+
+// Failed-login throttle (per normalized email). Cleared on
+// successful login; blocks brute-force attempts for 15 minutes
+// after 10 failures.
+model LoginAttempt {
+  id        String   @id @default(cuid())
+  key       String
+  createdAt DateTime @default(now())
+
+  @@index([key, createdAt])
+}
+
+// AI generation history — one row per AI call (powers the daily
+// usage limit, dashboard stats and cost auditing).
+model GenerationLog {
+  id        String   @id @default(cuid())
+  userId    String
+  type      String // generate | details | compare | assistant
+  meta      Json? // batch size, domain, difficulty, rejected intent…
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
